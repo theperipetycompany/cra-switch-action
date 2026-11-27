@@ -1,5 +1,5 @@
 name: 'CRA-Switch EU CRA Article 14 Scanner & CI SBOM Uploader'
-description: 'Zero-dependency lockfile attestation (Mode A) and CycloneDX 1.6 / SPDX 2.3 CI SBOM uploader (Mode B) implementing the 4-state EU CRA Article 14 triage machine.'
+description: 'Zero-dep EU CRA Article 14 lockfile attestation & CycloneDX/SPDX SBOM uploader with 4-state OpenVEX triage.'
 author: 'The Peripety Company'
 branding:
   icon: 'shield'
