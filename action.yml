@@ -1,0 +1,90 @@
+name: 'CRA-Switch EU CRA Article 14 Scanner & CI SBOM Uploader'
+description: 'Zero-dependency lockfile attestation (Mode A) and CycloneDX 1.6 / SPDX 2.3 CI SBOM uploader (Mode B) implementing the 4-state EU CRA Article 14 triage machine.'
+author: 'The Peripety Company'
+branding:
+  icon: 'shield'
+  color: 'green'
+
+inputs:
+  lockfile-paths:
+    description: 'Mode A: Optional comma- or newline-separated list of lockfile paths relative to the workspace. Auto-discovers supported lockfiles when omitted.'
+    required: false
+    default: ''
+  sbom-path:
+    description: 'Mode B: Optional path to a pre-built CycloneDX 1.6 or SPDX 2.3 JSON SBOM to upload directly to POST /api/v1/sbom.'
+    required: false
+    default: ''
+  sbom-api-token:
+    description: 'Mode B: Bearer token / API secret used to authenticate POST /api/v1/sbom uploads (Scale / Organization tiers).'
+    required: false
+    default: ''
+  cra-switch-url:
+    description: 'Optional CRA-Switch API base URL (e.g. https://craswitch.dev) for remote KEV scanning, Mode B CI SBOM upload, or signed OCI webhook submission.'
+    required: false
+    default: ''
+  webhook-secret:
+    description: 'Optional HMAC-SHA256 webhook secret used to sign submissions to cra-switch-url.'
+    required: false
+    default: ''
+  fail-on-kev:
+    description: 'Exit non-zero when one or more unsuppressed actively exploited vulnerabilities (triage_required or confirmed_exploited) are detected in production dependencies. Defaults to true unless fail-on-confirmed is set to true.'
+    required: false
+    default: ''
+  fail-on-confirmed:
+    description: 'Exit non-zero ONLY when one or more vulnerabilities have been explicitly confirmed as actively exploited (confirmed_exploited via .cra-vex.json triageEvents), without failing CI on unconfirmed triage_required matches.'
+    required: false
+    default: 'false'
+  out-dir:
+    description: 'Directory where generated CycloneDX 1.6 SBOM (sbom.cdx.json) and OpenVEX (vex.openvex.json) artifacts are written.'
+    required: false
+    default: '.cra-switch'
+
+outputs:
+  component-count:
+    description: 'Total number of parsed components included in the SBOM.'
+    value: ${{ steps.cra-scan.outputs.component-count }}
+  kev-count:
+    description: 'Total number of unsuppressed KEV matches (triage_required + confirmed_exploited).'
+    value: ${{ steps.cra-scan.outputs.kev-count }}
+  triage-required-count:
+    description: 'Number of raw unconfirmed KEV matches awaiting vendor triage (4h internal SLA; no 24h statutory clock started).'
+    value: ${{ steps.cra-scan.outputs.triage-required-count }}
+  confirmed-exploited-count:
+    description: 'Number of vendor-confirmed actively exploited vulnerabilities (24h/72h/14d statutory Article 14 clock active).'
+    value: ${{ steps.cra-scan.outputs.confirmed-exploited-count }}
+  status:
+    description: 'Legacy-compatible compliance status (clean / not_affected / triage_required / confirmed_exploited / compliant / action_required_24h).'
+    value: ${{ steps.cra-scan.outputs.status }}
+  triage-state:
+    description: 'Canonical v2 4-state triage status: clean, not_affected, triage_required, or confirmed_exploited.'
+    value: ${{ steps.cra-scan.outputs.triage-state }}
+  mode:
+    description: 'Execution mode used: lockfile_attestation (Mode A) or ci_sbom_upload (Mode B).'
+    value: ${{ steps.cra-scan.outputs.mode }}
+  sbom-path:
+    description: 'Filesystem path to the CycloneDX 1.6 / SPDX 2.3 SBOM JSON file.'
+    value: ${{ steps.cra-scan.outputs.sbom-path }}
+  vex-path:
+    description: 'Filesystem path to the generated OpenVEX v0.2.0 JSON document.'
+    value: ${{ steps.cra-scan.outputs.vex-path }}
+
+runs:
+  using: 'composite'
+  steps:
+    - id: cra-scan
+      shell: bash
+      env:
+        INPUT_LOCKFILE_PATHS: ${{ inputs.lockfile-paths }}
+        INPUT_SBOM_PATH: ${{ inputs.sbom-path }}
+        INPUT_SBOM_API_TOKEN: ${{ inputs.sbom-api-token }}
+        INPUT_CRA_SWITCH_URL: ${{ inputs.cra-switch-url }}
+        INPUT_WEBHOOK_SECRET: ${{ inputs.webhook-secret }}
+        INPUT_FAIL_ON_KEV: ${{ inputs.fail-on-kev }}
+        INPUT_FAIL_ON_CONFIRMED: ${{ inputs.fail-on-confirmed }}
+        INPUT_OUT_DIR: ${{ inputs.out-dir }}
+      run: |
+        if [ -f "${{ github.action_path }}/dist/index.js" ]; then
+          node "${{ github.action_path }}/dist/index.js"
+        else
+          node --experimental-strip-types "${{ github.action_path }}/src/index.ts"
+        fi
