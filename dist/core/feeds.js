@@ -383,6 +383,27 @@ export function normalizeCisaKev(
   return items;
 }
 
+function normalizeIsoDateString(raw         )                     {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  // Normalize ENISA human-readable dates like "Nov 17, 2026, 11:11:10 AM" or ISO timestamps to YYYY-MM-DD (UTC)
+  const hasExplicitTz = /(?:Z|GMT|UTC|[+-]\d{2}:?\d{2})$/i.test(trimmed);
+  const candidates = [
+    hasExplicitTz ? trimmed : `${trimmed} UTC`,
+    trimmed.replace(/,\s+(\d{1,2}:)/, ' $1') + (hasExplicitTz ? '' : ' UTC'),
+    trimmed,
+  ];
+  for (const candidate of candidates) {
+    const parsed = Date.parse(candidate);
+    if (!Number.isNaN(parsed)) {
+      return new Date(parsed).toISOString().slice(0, 10);
+    }
+  }
+  return trimmed;
+}
+
 /**
  * Normalizes an ENISA European Vulnerability Database (EUVD) JSON payload.
  */
@@ -447,9 +468,10 @@ export function normalizeEnisaEuvd(payload         )                    {
       id;
 
     const dateAdded =
-      (typeof entry.datePublished === 'string' && entry.datePublished.trim()) ||
-      (typeof entry.dateUpdated === 'string' && entry.dateUpdated.trim()) ||
-      (typeof entry.dateAdded === 'string' && entry.dateAdded.trim()) ||
+      normalizeIsoDateString(entry.exploitedSince) ??
+      normalizeIsoDateString(entry.datePublished) ??
+      normalizeIsoDateString(entry.dateUpdated) ??
+      normalizeIsoDateString(entry.dateAdded) ??
       new Date().toISOString().slice(0, 10);
 
     const activelyExploited =

@@ -1,5 +1,5 @@
 /**
- * Canonical shared TypeScript contracts for CRA-Switch + x402.
+ * Canonical shared TypeScript contracts for CRA-Switch.
  *
  * Compatibility rules (enforced across all packages):
  * - Zero external runtime dependencies (pure TS + WebCrypto + Fetch API)
@@ -619,7 +619,7 @@ export const PLAN_LIMITS                                            = {
  
 
 // ---------------------------------------------------------------------------
-// Public Status Page, Badges, & HTTP x402 M2M Attestation Rail
+// Public Status Page & Badges
 // ---------------------------------------------------------------------------
 
                              
@@ -846,7 +846,7 @@ export const PLAN_LIMITS                                            = {
                       
                     
                      
-                       
+                        
                         
                                
                                     

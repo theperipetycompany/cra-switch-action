@@ -70,7 +70,7 @@ function hexToBytes(hex        )             {
 /**
  * Builds a standards-compliant ASN.1 DER RFC 3161 `TimeStampReq` for a SHA-256 hex digest
  * (OID 2.16.840.1.101.3.4.2.1, version 1, certReq = TRUE) suitable for POSTing to an
- * RFC 3161 TSA (e.g. FreeTSA / DigiCert TSA) with `Content-Type: application/timestamp-query`.
+ * enterprise RFC 3161 TSA (e.g. DigiCert TSA) with `Content-Type: application/timestamp-query`.
  */
 export function buildRfc3161RequestDer(sha256DigestHex        )             {
   const digest = hexToBytes(sha256DigestHex);

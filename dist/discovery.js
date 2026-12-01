@@ -300,6 +300,10 @@ export function buildStepSummaryMarkdown(params
     lines.push('');
   }
 
+  lines.push(
+    `> **Automate 15-min KEV/EUVD watch, signed \`/.well-known/vex.json\` trust portals & 10-year Customer-Owned AWS S3 Object Lock evidence:** [craswitch.dev/#pricing](https://craswitch.dev/#pricing) — Free unlimited public repos · Team $49/mo · Scale $149/mo · Org $399/mo (annual billing saves 2 months).`,
+  );
+  lines.push('');
   lines.push(`> ${LEGAL_DISCLAIMER}`);
   lines.push('');
   return lines.join('\n');
