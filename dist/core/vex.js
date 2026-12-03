@@ -10,9 +10,13 @@ import { SCHEMA_VERSIONS } from './types.js';
                     
                        
                
+                                  
+                  
                   
                        
                    
+                    
+                        
                 
                       
                  
@@ -23,6 +27,7 @@ import {
   bytesToBase64,
   bytesToBase64Url,
   canonicalJson,
+  sha256Hex,
   utf8ToBytes,
 } from './crypto-utils.js';
 import { resolveAlertTriageState } from './feeds.js';
@@ -49,6 +54,26 @@ const ED25519_SPKI_PREFIX = new Uint8Array([
                 
                             
                            
+ 
+
+                                 
+                                                                 
+                        
+                                           
+                       
+                                                                   
+                
+                                 
+                                
+ 
+
+                                    
+                                       
+                
+                                                                                                 
+                            
+                                                                                                             
+                       
  
 
                                     
@@ -632,6 +657,116 @@ async function importPublicKey(publicKey                     )                  
   return crypto.subtle.importKey('spki', spkiBytes, { name: 'Ed25519' }, false, ['verify']);
 }
 
+// ---------------------------------------------------------------------------
+// WebCrypto Hybrid Ed25519 + ML-DSA-65 (NIST FIPS 204) Keypair, Signing, Verification
+// ---------------------------------------------------------------------------
+
+let cachedMlDsa65Support                 = null;
+
+function cleanJwk                      (raw   )    {
+  const out                          = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (v !== undefined) out[k] = v;
+  }
+  return out     ;
+}
+
+/**
+ * Checks whether the current WebCrypto runtime natively supports NIST FIPS 204
+ * `ML-DSA-65` (e.g. Cloudflare Workers with `webcrypto_modern_algorithms`).
+ * Never fakes support on runtimes that lack ML-DSA-65 (such as Node 22).
+ */
+export async function isMlDsa65Supported()                   {
+  if (cachedMlDsa65Support !== null) return cachedMlDsa65Support;
+  try {
+    const subtleCtor = (globalThis                                                                           )
+      .SubtleCrypto;
+    if (subtleCtor && typeof subtleCtor.supports === 'function') {
+      const canSign = subtleCtor.supports('sign', 'ML-DSA-65');
+      const canVerify = subtleCtor.supports('verify', 'ML-DSA-65');
+      cachedMlDsa65Support = Boolean(canSign && canVerify);
+      return cachedMlDsa65Support;
+    }
+    await crypto.subtle.generateKey(
+      { name: 'ML-DSA-65' }                       ,
+      false,
+      ['sign', 'verify'],
+    );
+    cachedMlDsa65Support = true;
+    return true;
+  } catch {
+    cachedMlDsa65Support = false;
+    return false;
+  }
+}
+
+export async function importMlDsa65PrivateKey(
+  privateKey                          ,
+)                     {
+  const alg = { name: 'ML-DSA-65' }                       ;
+  if (typeof privateKey !== 'string') {
+    return crypto.subtle.importKey('jwk', cleanJwk(privateKey), alg, false, ['sign']);
+  }
+  const trimmed = privateKey.trim();
+  if (trimmed.startsWith('{')) {
+    const jwk = cleanJwk(JSON.parse(trimmed)                   );
+    return crypto.subtle.importKey('jwk', jwk, alg, false, ['sign']);
+  }
+  const pkcs8Bytes = base64ToBytes(trimmed);
+  return crypto.subtle.importKey('pkcs8', pkcs8Bytes                , alg, false, ['sign']);
+}
+
+export async function importMlDsa65PublicKey(
+  publicKey                          ,
+  extractable = false,
+)                     {
+  const alg = { name: 'ML-DSA-65' }                       ;
+  if (typeof publicKey !== 'string') {
+    return crypto.subtle.importKey('jwk', cleanJwk(publicKey), alg, extractable, ['verify']);
+  }
+  const trimmed = publicKey.trim();
+  if (trimmed.startsWith('{')) {
+    const jwk = cleanJwk(JSON.parse(trimmed)                   );
+    return crypto.subtle.importKey('jwk', jwk, alg, extractable, ['verify']);
+  }
+  const keyData = trimmed.startsWith('mldsa65:') ? trimmed.slice('mldsa65:'.length) : trimmed;
+  const spkiBytes = base64ToBytes(keyData);
+  return crypto.subtle.importKey('spki', spkiBytes                , alg, extractable, ['verify']);
+}
+
+/**
+ * Generates a NIST FIPS 204 `ML-DSA-65` keypair via WebCrypto (requires runtime support
+ * such as Cloudflare Workers `webcrypto_modern_algorithms`).
+ */
+export async function generateMlDsa65Keypair()                          {
+  const pair = (await crypto.subtle.generateKey(
+    { name: 'ML-DSA-65' }                       ,
+    true,
+    ['sign', 'verify'],
+  ))                 ;
+
+  const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey));
+  const spki = new Uint8Array(await crypto.subtle.exportKey('spki', pair.publicKey));
+  const privateKeyJwk = cleanJwk(
+    (await crypto.subtle.exportKey('jwk', pair.privateKey))                   ,
+  );
+  const publicKeyJwk = cleanJwk(
+    (await crypto.subtle.exportKey('jwk', pair.publicKey))                   ,
+  );
+
+  const privateKeyB64 = bytesToBase64(pkcs8);
+  const publicKeyB64 = bytesToBase64(spki);
+  const keyId = `mldsa65:${sha256Hex(spki).slice(0, 16)}`;
+
+  return {
+    privateKeyB64,
+    publicKeyB64,
+    keyId,
+    privateKeyJwk,
+    publicKeyJwk,
+  };
+}
+
 /**
  * Generates an Ed25519 keypair using WebCrypto.
  * Returns base64 PKCS8 private key, base64 SPKI public key, self-verifying keyId
@@ -646,8 +781,8 @@ export async function generateEd25519Keypair()                          {
 
   const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey));
   const spki = new Uint8Array(await crypto.subtle.exportKey('spki', pair.publicKey));
-  const privateKeyJwk = (await crypto.subtle.exportKey('jwk', pair.privateKey))              ;
-  const publicKeyJwk = (await crypto.subtle.exportKey('jwk', pair.publicKey))              ;
+  const privateKeyJwk = cleanJwk((await crypto.subtle.exportKey('jwk', pair.privateKey))              );
+  const publicKeyJwk = cleanJwk((await crypto.subtle.exportKey('jwk', pair.publicKey))              );
 
   const privateKeyB64 = bytesToBase64(pkcs8);
   const publicKeyB64 = bytesToBase64(spki);
@@ -664,19 +799,48 @@ export async function generateEd25519Keypair()                          {
 
 /**
  * Signs an OpenVEX document over its canonical sorted JSON payload (excluding `signature`)
- * using WebCrypto Ed25519.
+ * using WebCrypto Ed25519, and optionally attaches a NIST FIPS 204 `ML-DSA-65` co-signature
+ * inside `signature.pqc` over the exact same canonical payload (100% backward-compatible
+ * with Ed25519-only verifiers).
  */
 export async function signOpenVex(
   doc                 ,
   privateKeyB64                     ,
   keyId        ,
   signedAt         ,
+  pqcOpts                    ,
 )                           {
+  const resolvedSignedAt = signedAt ?? new Date().toISOString();
   const key = await importPrivateKey(privateKeyB64);
   const unsignedDoc = stripSignature(doc);
   const payloadBytes = utf8ToBytes(canonicalJson(unsignedDoc));
-  const signatureBuffer = await crypto.subtle.sign('Ed25519', key, payloadBytes);
+  const signatureBuffer = await crypto.subtle.sign('Ed25519', key, payloadBytes                );
   const signatureValue = bytesToBase64Url(new Uint8Array(signatureBuffer));
+
+  let pqcBlock                               ;
+  if (pqcOpts) {
+    const supported = await isMlDsa65Supported();
+    if (!supported) {
+      if (pqcOpts.requirePqc) {
+        throw new Error('Runtime does not support WebCrypto ML-DSA-65 signing');
+      }
+    } else {
+      const pqcKey = await importMlDsa65PrivateKey(pqcOpts.privateKey);
+      const pqcSigBuf = await crypto.subtle.sign(
+        'ML-DSA-65',
+        pqcKey,
+        payloadBytes                ,
+      );
+      pqcBlock = {
+        algorithm: 'ML-DSA-65',
+        standard: 'NIST FIPS 204',
+        keyId: pqcOpts.keyId,
+        ...(pqcOpts.publicKeySpkiB64 ? { publicKeySpkiB64: pqcOpts.publicKeySpkiB64 } : {}),
+        value: bytesToBase64Url(new Uint8Array(pqcSigBuf)),
+        signedAt: resolvedSignedAt,
+      };
+    }
+  }
 
   return {
     ...unsignedDoc,
@@ -684,39 +848,167 @@ export async function signOpenVex(
       algorithm: 'Ed25519',
       keyId,
       value: signatureValue,
-      signedAt: signedAt ?? new Date().toISOString(),
+      signedAt: resolvedSignedAt,
+      ...(pqcBlock ? { pqc: pqcBlock } : {}),
     },
   };
 }
 
 /**
- * Verifies an Ed25519-signed OpenVEX document over its canonical sorted JSON payload.
+ * Verifies an OpenVEX document's primary Ed25519 signature AND, when `signature.pqc`
+ * (`ML-DSA-65`) is present, verifies the FIPS 204 post-quantum co-signature whenever
+ * the local WebCrypto runtime supports it. Transparently reports
+ * `pqcVerified: "runtime_unsupported"` rather than faking verification on Node 22.
+ */
+export async function verifyOpenVexHybrid(
+  doc                 ,
+  opts    
+                                           
+                                            
+   ,
+)                                           {
+  if (!doc || typeof doc !== 'object' || !doc.signature) {
+    return {
+      valid: false,
+      ed25519Verified: false,
+      pqcPresent: false,
+      pqcVerified: 'not_present',
+      reason: 'Missing OpenVEX signature block',
+    };
+  }
+  const sig = doc.signature;
+  if (sig.algorithm !== 'Ed25519' || !sig.value || !sig.keyId) {
+    return {
+      valid: false,
+      ed25519Verified: false,
+      pqcPresent: Boolean(sig.pqc),
+      pqcAlgorithm: sig.pqc?.algorithm,
+      pqcKeyId: sig.pqc?.keyId,
+      pqcVerified: sig.pqc ? 'runtime_unsupported' : 'not_present',
+      reason: 'Malformed Ed25519 signature block',
+    };
+  }
+
+  const payloadBytes = utf8ToBytes(canonicalJson(stripSignature(doc)));
+
+  let ed25519Verified = false;
+  try {
+    const keySource                             =
+      opts?.ed25519PublicKey !== undefined
+        ? opts.ed25519PublicKey
+        : sig.keyId.startsWith('ed25519:')
+          ? sig.keyId
+          : null;
+    if (keySource) {
+      const key = await importPublicKey(keySource);
+      const sigBytes = base64UrlToBytes(sig.value);
+      ed25519Verified = await crypto.subtle.verify(
+        'Ed25519',
+        key,
+        sigBytes                ,
+        payloadBytes                ,
+      );
+    }
+  } catch {
+    ed25519Verified = false;
+  }
+
+  const pqc = sig.pqc;
+  if (!pqc) {
+    return {
+      valid: ed25519Verified,
+      ed25519Verified,
+      pqcPresent: false,
+      pqcVerified: 'not_present',
+      ...(ed25519Verified ? {} : { reason: 'Ed25519 signature verification failed' }),
+    };
+  }
+
+  let pqcSigBytes                    = null;
+  try {
+    if (pqc.value) pqcSigBytes = base64UrlToBytes(pqc.value);
+  } catch {
+    pqcSigBytes = null;
+  }
+
+  if (pqc.algorithm !== 'ML-DSA-65' || !pqc.value || !pqc.keyId || !pqcSigBytes) {
+    return {
+      valid: false,
+      ed25519Verified,
+      pqcPresent: true,
+      pqcAlgorithm: pqc.algorithm,
+      pqcKeyId: pqc.keyId,
+      pqcVerified: false,
+      reason: 'Malformed ML-DSA-65 co-signature block',
+    };
+  }
+
+  const pqcSupported = await isMlDsa65Supported();
+  if (!pqcSupported) {
+    return {
+      valid: ed25519Verified,
+      ed25519Verified,
+      pqcPresent: true,
+      pqcAlgorithm: pqc.algorithm,
+      pqcKeyId: pqc.keyId,
+      pqcSignatureBytes: pqcSigBytes.byteLength,
+      pqcVerified: 'runtime_unsupported',
+      ...(ed25519Verified ? {} : { reason: 'Ed25519 signature verification failed' }),
+    };
+  }
+
+  let pqcVerified                        = false;
+  try {
+    const pqcKeySource                                  =
+      opts?.pqcPublicKey !== undefined
+        ? opts.pqcPublicKey
+        : pqc.publicKeySpkiB64
+          ? pqc.publicKeySpkiB64
+          : null;
+    if (pqcKeySource) {
+      const pqcPubKey = await importMlDsa65PublicKey(pqcKeySource);
+      pqcVerified = await crypto.subtle.verify(
+        'ML-DSA-65',
+        pqcPubKey,
+        pqcSigBytes                ,
+        payloadBytes                ,
+      );
+    }
+  } catch {
+    pqcVerified = false;
+  }
+
+  const valid = ed25519Verified && pqcVerified === true;
+  return {
+    valid,
+    ed25519Verified,
+    pqcPresent: true,
+    pqcAlgorithm: pqc.algorithm,
+    pqcKeyId: pqc.keyId,
+    pqcSignatureBytes: pqcSigBytes.byteLength,
+    pqcVerified,
+    ...(!ed25519Verified
+      ? { reason: 'Ed25519 signature verification failed' }
+      : pqcVerified !== true
+        ? { reason: 'ML-DSA-65 post-quantum co-signature verification failed' }
+        : {}),
+  };
+}
+
+/**
+ * Verifies an Ed25519-signed (and optionally ML-DSA-65 hybrid-signed) OpenVEX document
+ * over its canonical sorted JSON payload.
  * If `publicKeyB64` is omitted, extracts the Ed25519 public key from a self-verifying
  * `doc.signature.keyId` (`ed25519:<base64url-spki-or-raw>`).
  */
 export async function verifyOpenVex(
   doc                 ,
   publicKeyB64                      ,
+  pqcPublicKey                           ,
 )                   {
-  try {
-    if (!doc || typeof doc !== 'object' || !doc.signature) return false;
-    const sig = doc.signature;
-    if (sig.algorithm !== 'Ed25519' || !sig.value || !sig.keyId) return false;
-
-    const keySource                             =
-      publicKeyB64 !== undefined
-        ? publicKeyB64
-        : sig.keyId.startsWith('ed25519:')
-          ? sig.keyId
-          : null;
-
-    if (!keySource) return false;
-
-    const key = await importPublicKey(keySource);
-    const sigBytes = base64UrlToBytes(sig.value);
-    const payloadBytes = utf8ToBytes(canonicalJson(stripSignature(doc)));
-    return await crypto.subtle.verify('Ed25519', key, sigBytes, payloadBytes);
-  } catch {
-    return false;
-  }
+  const res = await verifyOpenVexHybrid(doc, {
+    ...(publicKeyB64 !== undefined ? { ed25519PublicKey: publicKeyB64 } : {}),
+    ...(pqcPublicKey !== undefined ? { pqcPublicKey } : {}),
+  });
+  return res.valid;
 }

@@ -13,6 +13,9 @@ import { LEGAL_DISCLAIMER } from './types.js';
                  
                      
                   
+                  
+                    
+                        
                     
 import {
   base64ToBytes,
@@ -22,6 +25,11 @@ import {
   sha256Hex,
   utf8ToBytes,
 } from './crypto-utils.js';
+import {
+  importMlDsa65PrivateKey,
+  importMlDsa65PublicKey,
+  isMlDsa65Supported,
+} from './vex.js';
 
 export const EVIDENCE_BUNDLE_SCHEMA_VERSION = 'cra-evidence-bundle-v2'         ;
 
@@ -39,6 +47,9 @@ const ED25519_SPKI_PREFIX = new Uint8Array([
                                
                                       
                  
+                                           
+                    
+                               
                        
                   
                               
@@ -249,13 +260,28 @@ export async function buildEvidenceBundle(
 
   let signature                                   ;
   if (input.privateKeyB64 && input.keyId) {
+    const manifestBytes = utf8ToBytes(manifestPayload);
     const signingKey = await importSigningKey(input.privateKeyB64);
-    const sigBuf = await crypto.subtle.sign('Ed25519', signingKey, utf8ToBytes(manifestPayload));
+    const sigBuf = await crypto.subtle.sign('Ed25519', signingKey, manifestBytes                );
+    let pqcBlock                               ;
+    if (input.pqcPrivateKey && input.pqcKeyId && (await isMlDsa65Supported())) {
+      const pqcKey = await importMlDsa65PrivateKey(input.pqcPrivateKey);
+      const pqcSigBuf = await crypto.subtle.sign('ML-DSA-65', pqcKey, manifestBytes                );
+      pqcBlock = {
+        algorithm: 'ML-DSA-65',
+        standard: 'NIST FIPS 204',
+        keyId: input.pqcKeyId,
+        ...(input.pqcPublicKeySpkiB64 ? { publicKeySpkiB64: input.pqcPublicKeySpkiB64 } : {}),
+        value: bytesToBase64Url(new Uint8Array(pqcSigBuf)),
+        signedAt: createdAt,
+      };
+    }
     signature = {
       algorithm: 'Ed25519',
       keyId: input.keyId,
       value: bytesToBase64Url(new Uint8Array(sigBuf)),
       signedAt: createdAt,
+      ...(pqcBlock ? { pqc: pqcBlock } : {}),
     };
   }
 
@@ -287,8 +313,10 @@ export async function buildEvidenceBundle(
 export async function verifyEvidenceBundle(
   bundle                ,
   publicKeyB64                      ,
-)                                                {
+  pqcPublicKey                           ,
+)                                                                                    {
   const errors           = [];
+  let pqcVerified                        = 'not_present';
 
   for (const file of bundle.files) {
     const bytes = utf8ToBytes(file.content);
@@ -318,6 +346,7 @@ export async function verifyEvidenceBundle(
       errors.push('Missing Ed25519 signature on evidence bundle (public key supplied for verification)');
     }
   } else {
+    const manifestBytes = utf8ToBytes(manifestPayload);
     try {
       const keySource                             =
         publicKeyB64 !== undefined
@@ -332,8 +361,8 @@ export async function verifyEvidenceBundle(
         const ok = await crypto.subtle.verify(
           'Ed25519',
           key,
-          base64UrlToBytes(bundle.signature.value),
-          utf8ToBytes(manifestPayload),
+          base64UrlToBytes(bundle.signature.value)                ,
+          manifestBytes                ,
         );
         if (!ok) {
           errors.push('Invalid Ed25519 signature on evidence bundle manifest');
@@ -344,7 +373,39 @@ export async function verifyEvidenceBundle(
         `Evidence bundle signature verification failed: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
+
+    if (bundle.signature.pqc) {
+      const pqc = bundle.signature.pqc;
+      if (!(await isMlDsa65Supported())) {
+        pqcVerified = 'runtime_unsupported';
+      } else {
+        try {
+          const pqcKeySource = pqcPublicKey ?? pqc.publicKeySpkiB64 ?? null;
+          if (!pqcKeySource) {
+            pqcVerified = false;
+            errors.push('Cannot resolve ML-DSA-65 public key for evidence bundle verification');
+          } else {
+            const pqcKey = await importMlDsa65PublicKey(pqcKeySource);
+            const okPqc = await crypto.subtle.verify(
+              'ML-DSA-65',
+              pqcKey,
+              base64UrlToBytes(pqc.value)                ,
+              manifestBytes                ,
+            );
+            pqcVerified = okPqc;
+            if (!okPqc) {
+              errors.push('Invalid ML-DSA-65 post-quantum signature on evidence bundle manifest');
+            }
+          }
+        } catch (err) {
+          pqcVerified = false;
+          errors.push(
+            `Evidence bundle ML-DSA-65 verification failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+    }
   }
 
-  return { valid: errors.length === 0, errors };
+  return { valid: errors.length === 0, errors, pqcVerified };
 }

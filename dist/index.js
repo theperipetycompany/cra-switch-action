@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
              
                    
+             
                     
                 
                   
@@ -17,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import {
   buildOpenVexDocument,
   deriveRepoStatusLevel,
+  generateCycloneDxCbom,
   generateCycloneDxSbom,
   matchExploits,
   parseCraVexConfig,
@@ -57,6 +59,8 @@ export const DEFAULT_HTTP_TIMEOUT_MS = 15_000;
                                                                                                 
                             
                   
+                                                                                                           
+                 
                             
                                  
                                          
@@ -98,6 +102,8 @@ export const DEFAULT_HTTP_TIMEOUT_MS = 15_000;
                                    
                    
                   
+                    
+                          
                       
                        
                           
@@ -413,6 +419,8 @@ export async function runAction(options                = {})                    
       : parseBoolEnv(process.env.INPUT_FAIL_ON_KEV, !failOnConfirmed);
 
   const outDirInput = options.outDir ?? process.env.INPUT_OUT_DIR ?? '.cra-switch';
+  const includeCbom =
+    options.cbom !== undefined ? options.cbom : parseBoolEnv(process.env.INPUT_CBOM, false);
   const githubOutputPath = options.githubOutputPath ?? process.env.GITHUB_OUTPUT;
   const githubStepSummaryPath =
     options.githubStepSummaryPath ?? process.env.GITHUB_STEP_SUMMARY;
@@ -546,11 +554,18 @@ export async function runAction(options                = {})                    
       ? existingSbomAbsPath
       : path.join(resolvedOutDir, 'sbom.cdx.json');
   const vexPath = path.join(resolvedOutDir, 'vex.openvex.json');
+  let cbomPath                    ;
+  let cbomReport                        ;
 
   if (mode === 'lockfile_attestation') {
     await writeFile(outSbomPath, `${JSON.stringify(sbom, null, 2)}\n`, 'utf8');
   }
   await writeFile(vexPath, `${JSON.stringify(vex, null, 2)}\n`, 'utf8');
+  if (includeCbom) {
+    cbomReport = generateCycloneDxCbom(repoName, releaseTag, components);
+    cbomPath = path.join(resolvedOutDir, 'cbom.cdx.json');
+    await writeFile(cbomPath, `${JSON.stringify(cbomReport.bom, null, 2)}\n`, 'utf8');
+  }
 
   // Remote submission: Mode B -> POST /api/v1/sbom, Mode A -> POST /webhooks/oci
   let remoteSubmission                                    ;
@@ -710,11 +725,15 @@ export async function runAction(options                = {})                    
       mode,
       'sbom-path': outSbomPath,
       'vex-path': vexPath,
+      ...(cbomPath ? { 'cbom-path': cbomPath } : {}),
+      ...(cbomReport
+        ? { 'cbom-quantum-vulnerable-count': String(cbomReport.summary.quantumVulnerableAsymmetric) }
+        : {}),
     });
   }
 
   if (githubStepSummaryPath && githubStepSummaryPath.trim().length > 0) {
-    const markdown = buildStepSummaryMarkdown({
+    let markdown = buildStepSummaryMarkdown({
       repoName,
       mode,
       status,
@@ -729,6 +748,28 @@ export async function runAction(options                = {})                    
       sbomPath: outSbomPath,
       vexPath,
     });
+    if (cbomReport) {
+      const s = cbomReport.summary;
+      markdown += [
+        '',
+        '### Dependency-Level CycloneDX 1.6 CBOM (Lockfile Heuristic — Not AST Inspection)',
+        `Detected **${s.cryptoDependenciesFound}** crypto dependencies (**${s.quantumVulnerableAsymmetric}** quantum-vulnerable asymmetric, **${s.quantumWeakenedSymmetric}** quantum-weakened symmetric, **${s.legacyBrokenPrimitives}** legacy broken, **${s.pqcCapableDependencies}** PQC-capable).`,
+        ...(cbomReport.findings.length > 0
+          ? [
+              '',
+              '| Package | Classical Family | Quantum Risk | NIST PQC Target |',
+              '| --- | --- | --- | --- |',
+              ...cbomReport.findings.map(
+                (f) =>
+                  `| \`${f.packageName}@${f.packageVersion}\` | ${f.algorithmFamily} | \`${f.quantumRisk}\` | ${f.recommendedPqcTarget} |`,
+              ),
+            ]
+          : []),
+        '',
+        `> ${cbomReport.scopeDisclaimer}`,
+        '',
+      ].join('\n');
+    }
     await writeGithubStepSummary(githubStepSummaryPath, markdown);
   }
 
@@ -759,6 +800,8 @@ export async function runAction(options                = {})                    
     sbomFormat,
     sbomPath: outSbomPath,
     vexPath,
+    ...(cbomPath ? { cbomPath } : {}),
+    ...(cbomReport ? { cbomReport } : {}),
     sbom,
     vex,
     matches,

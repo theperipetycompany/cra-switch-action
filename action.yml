@@ -35,9 +35,13 @@ inputs:
     required: false
     default: 'false'
   out-dir:
-    description: 'Directory where generated CycloneDX 1.6 SBOM (sbom.cdx.json) and OpenVEX (vex.openvex.json) artifacts are written.'
+    description: 'Directory where generated CycloneDX 1.6 SBOM (sbom.cdx.json), OpenVEX (vex.openvex.json), and optional CBOM (cbom.cdx.json) artifacts are written.'
     required: false
     default: '.cra-switch'
+  cbom:
+    description: 'Emit a Dependency-Level CycloneDX 1.6 CBOM (cbom.cdx.json) via lockfile/manifest package analysis (not AST inspection).'
+    required: false
+    default: 'false'
 
 outputs:
   component-count:
@@ -67,6 +71,12 @@ outputs:
   vex-path:
     description: 'Filesystem path to the generated OpenVEX v0.2.0 JSON document.'
     value: ${{ steps.cra-scan.outputs.vex-path }}
+  cbom-path:
+    description: 'Filesystem path to the generated Dependency-Level CycloneDX 1.6 CBOM JSON document (when cbom=true).'
+    value: ${{ steps.cra-scan.outputs.cbom-path }}
+  cbom-quantum-vulnerable-count:
+    description: 'Count of detected quantum-vulnerable asymmetric crypto dependencies (lockfile heuristic, when cbom=true).'
+    value: ${{ steps.cra-scan.outputs.cbom-quantum-vulnerable-count }}
 
 runs:
   using: 'composite'
@@ -82,6 +92,7 @@ runs:
         INPUT_FAIL_ON_KEV: ${{ inputs.fail-on-kev }}
         INPUT_FAIL_ON_CONFIRMED: ${{ inputs.fail-on-confirmed }}
         INPUT_OUT_DIR: ${{ inputs.out-dir }}
+        INPUT_CBOM: ${{ inputs.cbom }}
       run: |
         if [ -f "${{ github.action_path }}/dist/index.js" ]; then
           node "${{ github.action_path }}/dist/index.js"
